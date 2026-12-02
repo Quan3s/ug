@@ -10,9 +10,15 @@
 
   let cookies = loadCookies();
   let editingId = null;
-  const sessions = new Map(); // key -> { devices, session, cookieName, error }
-  const frames = new Map();   // service_id -> iframe element
+  const sessions = new Map();    // cookie id -> { devices, cookieName, cookie, error }
+  const frames = new Map();      // service_id -> player record
+  const sessionCache = new Map();// `${cookieId}|${service_id}` -> { session, at, promise }
   let autoTimer = null;
+
+  // device_apply is expensive and account-scoped: only a couple at a time.
+  const fetchQueue = [];
+  let activeFetches = 0;
+  const MAX_PARALLEL_FETCHES = 2;
 
   function loadCookies() {
     try {
@@ -24,6 +30,8 @@
   function uid() { return 'd_' + Math.random().toString(36).slice(2, 10); }
   function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
   function status(text) { statusEl.textContent = text; }
+  function deviceKey(cookieId, sid) { return `${cookieId}|${sid}`; }
+  function isOnline(d) { return d && d.status === 1 && d.device_status !== 'offline'; }
 
   function parseCookieInput(text) {
     const t = text.trim();
@@ -109,7 +117,7 @@
       saveCookies();
       $('#cookieModal').classList.add('hidden');
       renderCookieList();
-      loadAll();
+      loadAll({ force: true });
     } catch (e) { $('#cookieError').textContent = e.message; }
   });
 
@@ -124,60 +132,88 @@
     return data;
   }
 
+  function withFetchSlot(fn) {
+    return new Promise((resolve, reject) => {
+      fetchQueue.push({ fn, resolve, reject });
+      pumpFetchQueue();
+    });
+  }
+  function pumpFetchQueue() {
+    while (activeFetches < MAX_PARALLEL_FETCHES && fetchQueue.length) {
+      const job = fetchQueue.shift();
+      activeFetches += 1;
+      job.fn().then(job.resolve, job.reject).finally(() => {
+        activeFetches -= 1;
+        pumpFetchQueue();
+      });
+    }
+  }
+
   async function loadCookieEntry(c) {
-    const key = c.id;
     status(`Đang tải ${c.name}…`);
     try {
-      const res = await api('/api/session', { cookie: c.value });
+      const res = await api('/api/devices', { cookie: c.value });
       c.deviceCount = res.devices?.length || 0;
-      sessions.set(key, {
-        devices: res.devices || [], session: res.session,
-        cookieName: c.name, cookie: c.value, error: res.error || null,
+      sessions.set(c.id, {
+        devices: res.devices || [], cookieName: c.name, cookie: c.value,
+        error: res.error || null,
       });
     } catch (e) {
-      sessions.set(key, { devices: [], session: null, cookieName: c.name, cookie: c.value, error: e.message });
+      sessions.set(c.id, { devices: [], cookieName: c.name, cookie: c.value, error: e.message });
     }
     saveCookies();
   }
 
-  async function loadAll() {
+  async function loadAll({ force = true } = {}) {
     if (!cookies.length) { renderGrid(); status('Sẵn sàng'); return; }
     await Promise.all(cookies.map(loadCookieEntry));
-    renderCookieList(); renderGrid(); status('Đã tải xong');
+    renderCookieList();
+    if (force || !grid.querySelector('.card')) renderGrid();
+    else syncCards();
+    status('Đã tải xong');
   }
-  $('#refreshBtn').addEventListener('click', loadAll);
+
+  $('#refreshBtn').addEventListener('click', () => loadAll({ force: true }));
   $('#autoRefresh').addEventListener('change', (e) => {
     if (autoTimer) clearInterval(autoTimer);
-    if (e.target.checked) autoTimer = setInterval(loadAll, 60000);
+    // Do not tear down live streams every minute; just refresh badges/lists.
+    if (e.target.checked) autoTimer = setInterval(() => loadAll({ force: false }), 60000);
   });
 
   /* ---------------- device grid ---------------- */
+  function destroyFrames() {
+    for (const rec of frames.values()) {
+      try { rec.frame.contentWindow?.postMessage({ __ugctl: true, type: 'stop' }, '*'); } catch {}
+    }
+    frames.clear();
+  }
+
   function renderGrid() {
-    const q = $('#search').value.trim().toLowerCase();
+    destroyFrames();
     const cards = [];
     for (const c of cookies) {
       const s = sessions.get(c.id);
       if (!s) continue;
       if (s.error) {
-        cards.push(`<div class="card"><div class="card-head"><div><div class="card-title">${esc(c.name)}</div><div class="card-sub">Lỗi</div></div></div><div class="screen"><div class="placeholder"><div>⚠️</div><div>${esc(s.error)}</div></div></div></div>`);
+        cards.push(`<div class="card" data-cookie="${esc(c.id)}"><div class="card-head"><div><div class="card-title">${esc(c.name)}</div><div class="card-sub">Lỗi</div></div></div><div class="screen"><div class="placeholder"><div>⚠️</div><div>${esc(s.error)}</div></div></div></div>`);
         continue;
       }
       for (const d of s.devices) {
-        if (q && !(`${d.alias_name} ${d.device_id} ${c.name}`.toLowerCase().includes(q))) continue;
-        cards.push(cardHtml(c, d, s.session && s.session.padCode === d.device_id ? s.session : null));
+        cards.push(cardHtml(c, d));
       }
     }
     grid.innerHTML = cards.join('');
     empty.style.display = cards.length ? 'none' : 'block';
     grid.style.display = cards.length ? 'grid' : 'none';
     bindCards();
+    applyFilter();
   }
-  $('#search').addEventListener('input', renderGrid);
 
-  function cardHtml(cookie, device, session) {
+  function cardHtml(cookie, device) {
     const id = device.service_id;
-    const online = device.status === 1 && device.device_status !== 'offline';
-    return `<div class="card" data-sid="${esc(id)}" data-cookie="${esc(cookie.id)}">
+    const online = isOnline(device);
+    const search = `${device.alias_name || ''} ${device.device_id || ''} ${cookie.name} ${device.config_name || ''}`;
+    return `<div class="card" data-sid="${esc(id)}" data-cookie="${esc(cookie.id)}" data-search="${esc(search)}">
       <div class="card-head">
         <div style="min-width:0">
           <div class="card-title">${esc(device.alias_name || device.device_id)}</div>
@@ -199,19 +235,23 @@
   }
 
   function bindCards() {
-    grid.querySelectorAll('.card').forEach(card => {
+    grid.querySelectorAll('.card[data-sid]').forEach(card => {
       const sid = card.dataset.sid;
       const cookieId = card.dataset.cookie;
+      const c = cookies.find(x => x.id === cookieId);
       const s = sessions.get(cookieId);
-      const session = s?.session;
-      const screen = card.querySelector('.screen');
-      if (!session) {
-        screen.innerHTML = '<div class="placeholder"><div>⚠️</div><div>Không lấy được session. Bấm “Tải lại”.</div></div>';
+      if (!c || !s) return;
+
+      if (s.error) {
+        showCardError(card, sid, c, s.error);
         return;
       }
-      startPlayer(card, sid, session);
+
+      const device = s.devices.find(d => d.service_id === sid) || { service_id: sid };
+      startPlayer(card, c, device);
+
       card.querySelectorAll('[data-cmd]').forEach(b => b.addEventListener('click', () => {
-        const frame = frames.get(sid);
+        const frame = frames.get(sid)?.frame;
         if (!frame) return;
         const cmd = b.dataset.cmd;
         const send = (data) => frame.contentWindow?.postMessage({ __ugctl: true, ...data }, '*');
@@ -223,78 +263,166 @@
           if (input.value) { send({ type: 'text', text: input.value }); input.value = ''; }
         }
       }));
-      bindTouch(screen, sid);
     });
   }
 
-  function deviceInfoFrom(session) {
-    const info = session.resultInfo || {};
-    return {
-      padCode: session.padCode || info.padCode || '',
-      resultCode: 0,
-      resultInfo: {
-        sessionId: info.sessionId || '',
-        userId: info.userId ?? -1,
-        gateway: info.gateway || {},
-        merchantInfo: info.merchantInfo || {},
-        webControlList: info.webControlList || [],
-        controlList: info.controlList || [],
-        webRtcControlList: [], remoteList: [],
-        streamModeList: ['4'], h5RuleList: [],
+  function applyFilter() {
+    const q = $('#search').value.trim().toLowerCase();
+    let visible = 0;
+    grid.querySelectorAll('.card').forEach(card => {
+      const show = !q || (card.dataset.search || '').toLowerCase().includes(q);
+      card.style.display = show ? '' : 'none';
+      if (show) visible += 1;
+    });
+    if (grid.querySelector('.card')) {
+      grid.style.display = visible ? 'grid' : 'none';
+      empty.style.display = visible ? 'none' : 'block';
+    }
+  }
+  $('#search').addEventListener('input', applyFilter);
+
+  function syncCards() {
+    grid.querySelectorAll('.card[data-sid]').forEach(card => {
+      const s = sessions.get(card.dataset.cookie);
+      const d = s?.devices?.find(x => x.service_id === card.dataset.sid);
+      const badge = card.querySelector('.badge-status');
+      if (!d || !badge) return;
+      const online = isOnline(d);
+      badge.classList.toggle('off', !online);
+      badge.textContent = online ? 'Online' : 'Offline';
+    });
+  }
+
+  function showCardError(card, sid, cookie, message) {
+    const screen = card.querySelector('.screen');
+    screen.innerHTML = `<div class="placeholder"><div>⚠️</div><div class="player-msg">${esc(message)}</div><button class="btn small" data-retry>Thử lại</button></div>`;
+    screen.querySelector('[data-retry]')?.addEventListener('click', () => {
+      sessionCache.delete(deviceKey(cookie.id, sid));
+      frames.delete(sid);
+      startPlayer(card, cookie, { service_id: sid });
+    });
+  }
+
+  async function fetchSession(cookie, sid, { force = false } = {}) {
+    const key = deviceKey(cookie.id, sid);
+    const cached = sessionCache.get(key);
+    const now = Date.now();
+    if (!force && cached?.promise) return cached.promise;
+    if (!force && cached?.session && now - cached.at < 10000) return cached.session;
+
+    const promise = withFetchSlot(async () => {
+      const res = await api('/api/session', { cookie: cookie.value, service_id: sid });
+      if (!res.session) throw new Error(res.error || 'Không lấy được session');
+      return res.session;
+    }).then(session => {
+      sessionCache.set(key, { session, at: Date.now() });
+      return session;
+    }).catch(e => {
+      sessionCache.delete(key);
+      throw e;
+    });
+
+    sessionCache.set(key, { promise });
+    return promise;
+  }
+
+  function startPlayer(card, cookie, device) {
+    const sid = device.service_id;
+    const existing = frames.get(sid);
+    if (existing?.frame?.isConnected && existing.cookieId === cookie.id) return;
+
+    const screen = card.querySelector('.screen');
+    screen.innerHTML = '<div class="player-overlay"><div class="spinner"></div><div class="player-msg">Đang cấp phiên…</div></div>';
+
+    const frame = document.createElement('iframe');
+    frame.className = 'player-frame';
+    frame.dataset.frame = sid;
+    frame.src = '/player.html';
+    frame.title = `Player ${sid}`;
+    frame.allow = 'autoplay; fullscreen';
+    screen.appendChild(frame);
+
+    const overlay = screen.querySelector('.player-overlay');
+    const rec = {
+      frame, card, sid, cookieId: cookie.id, cookie: cookie.value,
+      loaded: false, delivered: false, session: null, connected: false,
+      setOverlay(html) {
+        if (!overlay) return;
+        overlay.innerHTML = html || '';
+        overlay.style.display = html ? 'flex' : 'none';
       },
     };
+    frames.set(sid, rec);
+
+    const deliver = () => {
+      if (!rec.session || !rec.loaded || rec.delivered || !frame.isConnected) return;
+      rec.delivered = true;
+      frame.contentWindow?.postMessage({ __ugctl: true, type: 'start', session: rec.session }, '*');
+      rec.setOverlay('<div class="spinner"></div><div class="player-msg">Đang kết nối stream…</div>');
+    };
+
+    frame.addEventListener('load', () => { rec.loaded = true; deliver(); });
+
+    fetchSession(cookie, sid, { force: true }).then(session => {
+      if (!frame.isConnected) return;
+      rec.session = session;
+      deliver();
+    }).catch(e => {
+      if (!frame.isConnected) return;
+      rec.setOverlay(`<div>⚠️</div><div class="player-msg">${esc(e.message)}</div><button class="btn small" data-retry>Thử lại</button>`);
+      overlay?.querySelector('[data-retry]')?.addEventListener('click', () => {
+        sessionCache.delete(deviceKey(cookie.id, sid));
+        frames.delete(sid);
+        startPlayer(card, cookie, device);
+      });
+    });
   }
 
-  function startPlayer(card, sid, session) {
-    if (frames.has(sid)) return;
-    const screen = card.querySelector('.screen');
-    screen.innerHTML = `<iframe class="player-frame" data-frame="${esc(sid)}" src="/player.html" title="Player ${esc(sid)}" allow="autoplay; fullscreen"></iframe>`;
-    const frame = screen.querySelector('iframe');
-    frames.set(sid, frame);
-    frame.addEventListener('load', () => {
-      frame.contentWindow?.postMessage({ __ugctl: true, type: 'start', session }, '*');
-    });
-  }
-
-  function bindTouch(screen, sid) {
-    const pointers = new Map();
-    const frame = frames.get(sid);
-    const send = (action, points) => {
-      frame?.contentWindow?.postMessage({ __ugctl: true, type: 'touch', action, points }, '*');
-    };
-    const pos = (e) => {
-      const r = screen.getBoundingClientRect();
-      return { x: Math.round((e.clientX - r.left) / r.width * 720), y: Math.round((e.clientY - r.top) / r.height * 1280) };
-    };
-    screen.addEventListener('pointerdown', (e) => {
-      const p = pos(e); pointers.set(e.pointerId, p);
-      send(0, [...pointers.values()]);
-    });
-    screen.addEventListener('pointermove', (e) => {
-      if (!pointers.has(e.pointerId)) return;
-      pointers.set(e.pointerId, pos(e));
-      send(2, [...pointers.values()]);
-    });
-    const up = (e) => {
-      if (!pointers.has(e.pointerId)) return;
-      pointers.set(e.pointerId, pos(e));
-      send(1, [...pointers.values()]);
-      pointers.delete(e.pointerId);
-    };
-    screen.addEventListener('pointerup', up);
-    screen.addEventListener('pointercancel', up);
+  function playerRecordFor(source) {
+    for (const rec of frames.values()) {
+      if (rec.frame.contentWindow === source) return rec;
+    }
+    return null;
   }
 
   /* messages from player iframes */
   window.addEventListener('message', (e) => {
     const d = e.data;
     if (!d || d.__ugplayer !== true) return;
-    if (d.type === 'fatal' || d.type === 'error') {
-      status('Player: ' + (d.data?.message || d.data?.code || 'lỗi'));
+    const rec = playerRecordFor(e.source);
+    if (!rec) return;
+
+    if (d.type === 'open') {
+      rec.connected = true;
+      rec.setOverlay('');
+    } else if (d.type === 'fail') {
+      const message = d.data?.message || `Kết nối thất bại (code=${d.data?.code ?? '?'})`;
+      status('Player: ' + message);
+      if (!rec.connected) {
+        rec.setOverlay(`<div>⚠️</div><div class="player-msg">${esc(message)}</div><button class="btn small" data-retry>Thử lại</button>`);
+        rec.card.querySelector('.player-overlay [data-retry]')?.addEventListener('click', () => {
+          sessionCache.delete(deviceKey(rec.cookieId, rec.sid));
+          frames.delete(rec.sid);
+          startPlayer(rec.card, cookies.find(c => c.id === rec.cookieId), { service_id: rec.sid });
+        });
+      }
+    } else if (d.type === 'error') {
+      const code = d.data?.code;
+      status('Player: lỗi ' + (code ?? ''));
+      if (!rec.connected && (Number(code) === 2001 || Number(code) === 2002)) {
+        rec.setOverlay(`<div>⚠️</div><div class="player-msg">Mất kết nối (code=${code})</div><button class="btn small" data-retry>Thử lại</button>`);
+        rec.card.querySelector('.player-overlay [data-retry]')?.addEventListener('click', () => {
+          sessionCache.delete(deviceKey(rec.cookieId, rec.sid));
+          frames.delete(rec.sid);
+          startPlayer(rec.card, cookies.find(c => c.id === rec.cookieId), { service_id: rec.sid });
+        });
+      }
+    } else if (d.type === 'reconnect') {
+      if (d.data?.state === 'start') status('Đang kết nối lại…');
     }
   });
 
   /* ---------------- init ---------------- */
   renderCookieList();
-  loadAll();
+  loadAll({ force: true });
 })();
