@@ -38,10 +38,11 @@ cookie.example.json
 ## Tính năng
 
 - Thêm/sửa/xóa nhiều cookie, lưu `localStorage` với tên gợi nhớ
-- Lấy `deviceList` + `actionDevice` cho từng cookie
+- Lấy `deviceList` cho từng cookie; cấp `device_apply` riêng cho đúng thiết bị khi mở máy
 - Lưới thiết bị, mỗi ô là iframe riêng chạy `bgs-sdk.js` → decode H264/AAC thật
 - Điều khiển: chạm/vuốt, Home/Back/Menu, nhập chữ
-- Tìm kiếm, tự làm mới 60s
+- Tìm kiếm, tự làm mới 60s (không làm rớt stream đang chạy)
+- Session treo/lỗi `700702`, `700710`, `700715` được báo rõ và có nút thử lại
 
 ## Giao thức
 

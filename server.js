@@ -2,7 +2,7 @@
 
 /**
  * UGPhone Remote Grid - single Node backend
- * - API: /api/session, /api/action, /api/health
+ * - API: /api/devices, /api/session, /api/action, /api/health
  * - Static frontend from public/
  * - Decoder proxy /vendor/* (CDN, avoids CORS)
  */
@@ -59,37 +59,84 @@ function parseCookie(input) {
   throw new Error('Cookie không hợp lệ');
 }
 
+// device_apply starts a session on UGPhone's side, so only one request per
+// account may be in flight at a time (otherwise the API returns 700702 / kicks
+// the previous session).
+const sessionLocks = new Map();
+function withSessionLock(key, fn) {
+  const previous = sessionLocks.get(key) || Promise.resolve();
+  const run = previous.then(fn, fn);
+  const tail = run.catch(() => {});
+  sessionLocks.set(key, tail);
+  tail.then(() => { if (sessionLocks.get(key) === tail) sessionLocks.delete(key); });
+  return run;
+}
+
+function cookieKey(cookie) {
+  return cookie['UGPHONE-Token'] || cookie['access-token'] || cookie['UGPHONE-ID'] || 'default';
+}
+
+function mapDevice(d) {
+  return {
+    service_id: d.service_id,
+    client_id: d.client_id,
+    alias_name: d.alias_name,
+    device_id: d.device_id,
+    expire_time: d.expire_time,
+    snapshot: d.snapshot,
+    network_name: d.network_name,
+    config_name: d.config_name,
+    device_status: d.device_status,
+    status: d.status,
+  };
+}
+
+async function listDevices(cookie) {
+  let list = await UG.deviceList(cookie);
+  if (String(list.code) === '200' && !(list.data?.list || []).length) {
+    await new Promise((r) => setTimeout(r, 1000));
+    list = await UG.deviceList(cookie);
+  }
+  return list;
+}
+
 async function handleApi(req, res, url) {
   const p = url.pathname;
   if (p === '/api/health' && req.method === 'GET') return send(res, 200, { ok: true });
 
-  if (p === '/api/session' && req.method === 'POST') {
+  if ((p === '/api/devices' || p === '/api/session') && req.method === 'POST') {
     const body = await readJson(req);
-    const cookie = parseCookie(body.cookie);
-    const list = await UG.deviceList(cookie);
-    if (list.code !== 200) throw new Error(list.msg || `deviceList code=${list.code}`);
-    const devices = (list.data?.list || []).map((d) => ({
-      service_id: d.service_id,
-      alias_name: d.alias_name,
-      device_id: d.device_id,
-      expire_time: d.expire_time,
-      snapshot: d.snapshot,
-      network_name: d.network_name,
-      config_name: d.config_name,
-      device_status: d.device_status,
-      status: d.status,
-    }));
-    let session = null;
-    let error = null;
-    if (body.service_id || devices[0]) {
-      try {
-        const sid = body.service_id || devices[0].service_id;
-        const s = await UG.getSession(cookie, sid);
-        if (s.code === 200) session = s.data;
-        else error = s.msg || `session code=${s.code}`;
-      } catch (e) { error = e.message; }
+    let cookie;
+    try { cookie = parseCookie(body.cookie); } catch (e) {
+      return send(res, 200, { ok: true, devices: [], session: null, error: e.message });
     }
-    return send(res, 200, { ok: true, devices, session, error });
+
+    // Listing only. /api/session without a service_id stays list-only too, so
+    // opening the grid never burns a session on an arbitrary device.
+    if (p === '/api/devices' || !body.service_id) {
+      try {
+        const list = await listDevices(cookie);
+        if (String(list.code) !== '200') {
+          return send(res, 200, { ok: true, devices: [], session: null, error: list.msg || `deviceList code=${list.code}` });
+        }
+        return send(res, 200, {
+          ok: true,
+          devices: (list.data?.list || []).map(mapDevice),
+          session: null,
+          error: null,
+        });
+      } catch (e) {
+        return send(res, 200, { ok: true, devices: [], session: null, error: e.message });
+      }
+    }
+
+    // A specific device was requested: acquire its own session on demand.
+    try {
+      const session = await withSessionLock(cookieKey(cookie), () => UG.getSession(cookie, body.service_id));
+      return send(res, 200, { ok: true, devices: [], session: session.data, error: null });
+    } catch (e) {
+      return send(res, 200, { ok: true, devices: [], session: null, error: e.message });
+    }
   }
 
   if (p === '/api/action' && req.method === 'POST') {
