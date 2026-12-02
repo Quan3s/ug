@@ -1,0 +1,9 @@
+node_modules/
+cookie.json
+*.log
+public/vendor/*.wasm
+public/vendor/Decoderv3.min.js
+public/vendor/DecoderH264v3.min.js
+public/vendor/ffmpeg.v2.min.js
+public/vendor/faad2.min.js
+public/vendor/vcodec-faad-v1.wasm

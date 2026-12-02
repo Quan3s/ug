@@ -3,7 +3,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const UG = require('./ugphone');
+const UG = require('./lib/ugphone');
 
 function loadCookie(arg) {
   if (!arg) {

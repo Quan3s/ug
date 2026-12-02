@@ -1,24 +1,23 @@
 'use strict';
 
 /**
- * UGPhone Web - backend
- * - /api/session : cookie -> device list + device_apply session (proxy meows.vn)
- * - /api/action : reboot / replace device
- * - /vendor/* : proxy decoder assets from CDN (avoid CORS)
- * - static files from public/
+ * UGPhone Remote Grid - single Node backend
+ * - API: /api/session, /api/action, /api/health
+ * - Static frontend from public/
+ * - Decoder proxy /vendor/* (CDN, avoids CORS)
  */
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const UG = require('../ugphone-node/ugphone');
+const UG = require('./lib/ugphone');
 
 const PORT = Number(process.env.PORT || 8080);
 const PUBLIC = path.join(__dirname, 'public');
 const CDN = 'https://yunapp-static.cdn.bcebos.com/common/';
 const ALLOWED_VENDOR = new Set([
-  'Decoderv3.min.js', 'DecoderH264v3.min.js', 'ffmpeg.v2.min.js',
-  'vcodec-wasm-v1.wasm', 'faad2.min.js', 'vcodec-faad-v1.wasm',
+  'bgs-sdk.js', 'Decoderv3.min.js', 'DecoderH264v3.min.js',
+  'ffmpeg.v2.min.js', 'vcodec-wasm-v1.wasm', 'faad2.min.js', 'vcodec-faad-v1.wasm',
 ]);
 
 const MIME = {
@@ -32,7 +31,7 @@ const MIME = {
 
 function send(res, status, body, headers = {}) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers });
-  res.end(typeof body === 'string' ? body : JSON.stringify(body));
+  res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
 }
 
 async function readJson(req) {
@@ -46,7 +45,6 @@ function parseCookie(input) {
   if (typeof input === 'string') {
     const text = input.trim();
     if (text.startsWith('{')) return JSON.parse(text);
-    // raw cookie header: key=value; key2=value2
     const out = {};
     for (const part of text.split(';')) {
       const i = part.indexOf('=');
@@ -62,10 +60,10 @@ function parseCookie(input) {
 }
 
 async function handleApi(req, res, url) {
-  const pathname = url.pathname;
-  if (pathname === '/api/health') return send(res, 200, { ok: true });
+  const p = url.pathname;
+  if (p === '/api/health' && req.method === 'GET') return send(res, 200, { ok: true });
 
-  if (pathname === '/api/session' && req.method === 'POST') {
+  if (p === '/api/session' && req.method === 'POST') {
     const body = await readJson(req);
     const cookie = parseCookie(body.cookie);
     const list = await UG.deviceList(cookie);
@@ -94,13 +92,13 @@ async function handleApi(req, res, url) {
     return send(res, 200, { ok: true, devices, session, error });
   }
 
-  if (pathname === '/api/action' && req.method === 'POST') {
+  if (p === '/api/action' && req.method === 'POST') {
     const body = await readJson(req);
     const cookie = parseCookie(body.cookie);
     const action = body.action || 'device_apply';
-    let result;
-    if (action === 'replace') result = await UG.replaceDevice(cookie, body.service_id, body.reason);
-    else result = await UG.actionDevice(cookie, body.service_id, action);
+    const result = action === 'replace'
+      ? await UG.replaceDevice(cookie, body.service_id, body.reason)
+      : await UG.actionDevice(cookie, body.service_id, action);
     return send(res, 200, { ok: true, result });
   }
 
@@ -122,7 +120,7 @@ async function serveStatic(res, pathname) {
 
 async function serveVendor(res, pathname) {
   const name = path.basename(pathname);
-  if (name !== 'bgs-sdk.js' && !ALLOWED_VENDOR.has(name)) return send(res, 404, { error: 'Not found' });
+  if (!ALLOWED_VENDOR.has(name)) return send(res, 404, { error: 'Not found' });
   const local = path.join(PUBLIC, 'vendor', name);
   try {
     const data = await fs.promises.readFile(local);
@@ -159,5 +157,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`UGPhone Web listening on http://0.0.0.0:${PORT}`);
+  console.log(`UGPhone Remote Grid listening on http://0.0.0.0:${PORT}`);
 });

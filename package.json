@@ -1,0 +1,17 @@
+{
+  "name": "ugphone-remote-grid",
+  "version": "1.0.0",
+  "description": "UGPhone remote device grid - Node.js backend + web UI",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "cli": "node cli.js"
+  },
+  "keywords": ["ugphone", "remote", "web", "nodejs"],
+  "license": "MIT",
+  "type": "commonjs",
+  "dependencies": {
+    "flatbuffers": "^25.9.23",
+    "ws": "^8.23.1"
+  }
+}
