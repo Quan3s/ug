@@ -28,6 +28,7 @@ lib/ugphone.js         # module lõi: proxy API, RSA sign, AES decrypt, WS contr
 cli.js                 # CLI dùng lib/ugphone
 public/
   index.html           # UI chính
+  ug.html              # trang fullscreen /ug?token=...
   app.js               # cookie manager (localStorage), lưới, điều khiển
   player.html          # iframe player (mỗi device một SDK instance)
   style.css
@@ -39,10 +40,23 @@ cookie.example.json
 
 - Thêm/sửa/xóa nhiều cookie, lưu `localStorage` với tên gợi nhớ
 - Lấy `deviceList` cho từng cookie; cấp `device_apply` riêng cho đúng thiết bị khi mở máy
-- Lưới thiết bị, mỗi ô là iframe riêng chạy `bgs-sdk.js` → decode H264/AAC thật
+- **Lưới thiết bị**: mỗi cookie/máy là một card, có ảnh snapshot cập nhật mỗi 15 giây, trạng thái online/offline và đồng hồ đếm ngược thời gian còn lại
+- **Fullscreen bằng token**: bấm vào card để mở `/ug?token=ug-xxxxxxxxxxxxxx-xxxxxxxxxxxxxxx-xxxxxxxxxxxxx`; server giữ cookie trong bộ nhớ, URL không bao giờ chứa cookie
+- **Stream tất cả**: bật một lần để mọi máy online cùng chạy iframe `player.html`, chạm/vuốt trực tiếp trên từng ô
+- **Auto trial**: bật nút *Auto trial* để tự nhận gói trial miễn phí 4 giờ cho tài khoản chưa có máy (chỉ dùng `pay_channel=free`, kiểm tra giá 0đ trước khi thanh toán, có cooldown 10 phút)
 - Điều khiển: chạm/vuốt, Home/Back/Menu, nhập chữ
-- Tìm kiếm, tự làm mới 60s (không làm rớt stream đang chạy)
+- Tìm kiếm, lọc online/offline, tự làm mới, không làm rớt stream đang chạy
 - Session treo/lỗi `700702`, `700710`, `700715` được báo rõ và có nút thử lại
+
+## API
+
+- `POST /api/devices` `{ cookie }` — danh sách máy
+- `POST /api/session` `{ cookie, service_id }` — cấp session cho một máy
+- `POST /api/trial` `{ cookie, region? }` — mua trial miễn phí rồi trả danh sách máy
+- `POST /api/share` `{ cookie, service_id, device }` — tạo token fullscreen 12 giờ
+- `POST /api/share/resolve` `{ token }` — thông tin thiết bị sau token
+- `POST /api/share/session` `{ token }` — session cho trang `/ug`
+- `GET /ug?token=...` — trang stream toàn màn hình
 
 ## Giao thức
 
