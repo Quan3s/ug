@@ -3,37 +3,64 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#080b14">
 <title>UGPhone Remote Grid</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+<div class="app-glow app-glow-a"></div>
+<div class="app-glow app-glow-b"></div>
+
 <header class="topbar">
-  <div class="brand"><span class="dot"></span> UGPhone <b>Remote Grid</b></div>
+  <a class="brand" href="/" aria-label="UGPhone Remote Grid">
+    <span class="brand-mark"><span class="dot"></span></span>
+    <span>UGPhone <b>Remote Grid</b></span>
+  </a>
   <div class="top-actions">
-    <span id="status" class="status">Sẵn sàng</span>
-    <button id="addCookieBtn" class="btn primary">+ Thêm cookie</button>
+    <span id="status" class="status"><i></i> Sẵn sàng</span>
+    <button id="trialBtn" class="btn" title="Tự động nhận máy trial cho cookie hết máy">🎁 Auto trial</button>
+    <button id="streamAllBtn" class="btn primary" title="Bật stream mọi máy trong danh sách">▶ Stream tất cả</button>
+    <button id="addCookieBtn" class="btn primary ghost">+ Cookie</button>
   </div>
 </header>
 
 <div class="layout">
   <aside class="sidebar">
-    <div class="side-title">Thiết bị đã lưu <span id="cookieCount" class="badge">0</span></div>
+    <div class="side-head">
+      <div class="side-title">Tài khoản <span id="cookieCount" class="badge">0</span></div>
+      <button id="sideAddBtn" class="icon-btn" title="Thêm cookie">＋</button>
+    </div>
     <div id="cookieList" class="cookie-list"></div>
-    <div class="side-hint">Cookie được lưu trong localStorage của trình duyệt này.</div>
+    <div class="side-stats" id="sideStats"></div>
+    <div class="side-hint">Cookie được lưu trong localStorage trên trình duyệt này. Link fullscreen dùng token ngẫu nhiên, không chứa cookie.</div>
   </aside>
 
   <main class="main">
+    <section class="hero">
+      <div>
+        <div class="eyebrow">CLOUDPHONE CONTROL</div>
+        <h1>Điều khiển máy ảo</h1>
+        <p>Ảnh màn hình cập nhật định kỳ. Bấm vào máy để mở stream toàn màn hình, hoặc bật stream tất cả để chạm trực tiếp.</p>
+      </div>
+      <div class="hero-stats" id="heroStats"></div>
+    </section>
+
     <div class="toolbar">
-      <input id="search" class="search" placeholder="Tìm thiết bị theo tên / id…" autocomplete="off">
-      <button id="refreshBtn" class="btn">⟳ Tải lại tất cả</button>
+      <div class="search-wrap">
+        <span class="search-icon">⌕</span>
+        <input id="search" class="search" placeholder="Tìm tên máy / device id / tài khoản…" autocomplete="off">
+      </div>
+      <label class="switch"><input type="checkbox" id="onlineOnly"> Chỉ máy online</label>
       <label class="switch"><input type="checkbox" id="autoRefresh"> Tự làm mới 60s</label>
+      <button id="refreshBtn" class="btn icon" title="Tải lại danh sách">⟳</button>
     </div>
-    <div id="grid" class="grid"></div>
+
+    <div id="grid" class="device-grid"></div>
     <div id="empty" class="empty">
       <div class="empty-icon">📱</div>
       <h2>Chưa có thiết bị</h2>
-      <p>Thêm cookie UGPhone để hiện danh sách máy dạng lưới.</p>
-      <button class="btn primary" onclick="document.getElementById('addCookieBtn').click()">+ Thêm cookie đầu tiên</button>
+      <p>Thêm cookie UGPhone hoặc bật Auto trial để nhận máy.</p>
+      <button class="btn primary" id="emptyAddBtn">+ Thêm cookie đầu tiên</button>
     </div>
   </main>
 </div>
@@ -42,24 +69,28 @@
 <div id="cookieModal" class="modal hidden">
   <div class="modal-card">
     <div class="modal-head">
-      <h3 id="modalTitle">Thêm cookie</h3>
-      <button class="icon-btn" data-close="cookieModal">✕</button>
+      <div>
+        <h3 id="modalTitle">Thêm cookie</h3>
+        <p>Dán cookie UGPhone dạng JSON hoặc chuỗi cookie.</p>
+      </div>
+      <button class="icon-btn" data-close="cookieModal" title="Đóng">✕</button>
     </div>
-    <label>Tên thiết bị (tên gợi nhớ)
-      <input id="cookieName" class="input" placeholder="Ví dụ: Máy chính, Máy phụ…">
+    <label>Tên gợi nhớ
+      <input id="cookieName" class="input" placeholder="Ví dụ: Máy chính…">
     </label>
-    <label>Cookie (JSON object hoặc chuỗi cookie)
+    <label>Cookie
       <textarea id="cookieValue" class="input textarea" spellcheck="false" placeholder='{"UGPHONE-Token":"…","UGPHONE-ID":"…","UGPHONE-PUBLICKEY":"…","ugBrowserId":"…"}'></textarea>
     </label>
     <div id="cookieError" class="error"></div>
     <div class="modal-actions">
       <button class="btn" data-close="cookieModal">Hủy</button>
-      <button id="saveCookieBtn" class="btn primary">Lưu</button>
+      <button id="saveCookieBtn" class="btn primary">Lưu cookie</button>
     </div>
   </div>
 </div>
 
-<script src="/vendor/bgs-sdk.js"></script>
+<div id="toast" class="toast" aria-live="polite"></div>
+
 <script src="/app.js"></script>
 </body>
 </html>
