@@ -2,13 +2,21 @@
 <html lang="vi">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#000000">
 <title>UGPhone player</title>
 <style>
-html,body{margin:0;background:#000;width:100%;height:100%;overflow:hidden}
-#view{position:absolute;inset:0;width:100%;height:100%}
+html,body{margin:0;background:#000;width:100%;height:100%;overflow:hidden;overscroll-behavior:none}
+#view{position:absolute;inset:0;width:100%;height:100%;background:#000;overflow:hidden}
 #msg{position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center;color:#94a3b8;font:12px system-ui;text-align:center;padding:12px;background:#000}
-#view canvas,#view video{width:100%!important;height:100%!important;object-fit:contain}
+/*
+ * IMPORTANT: do not force the canvas/video to 100% width/height here.
+ * The SDK's resizePhone() sets the element's pixel size to keep the remote
+ * screen's aspect ratio and uses that same size (redfinger.phone.width/height)
+ * to map touch coordinates. Overriding it stretches the picture and shifts
+ * every tap. touch-action keeps mobile browsers from stealing drags/pinches.
+ */
+#view canvas,#view video{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
 </style>
 </head>
 <body>
@@ -33,6 +41,26 @@ html,body{margin:0;background:#000;width:100%;height:100%;overflow:hidden}
     msg.textContent = text || '';
     msg.style.display = text ? 'flex' : 'none';
   }
+
+  // Phones/tablets report a coarse primary pointer. UA sniffing is unreliable
+  // (e.g. "Desktop site" on Android looks like a PC), and when the SDK thinks
+  // it is on a PC it focuses a hidden textarea, which pops the real keyboard.
+  function isCoarsePointer() {
+    try {
+      if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) return true;
+    } catch (e) {}
+    return ('ontouchstart' in window) && navigator.maxTouchPoints > 0;
+  }
+
+  // Belt and braces: if anything still tries to focus the SDK's hidden input on
+  // a touch device, blur it before the on-screen keyboard can open.
+  var touchOnly = isCoarsePointer();
+  document.addEventListener('focusin', function (e) {
+    var t = e.target;
+    if (touchOnly && t && t.id === 'ch' && typeof t.blur === 'function') {
+      try { t.blur(); } catch (_) {}
+    }
+  });
 
   function deviceInfoFrom(s) {
     var i = (s && s.resultInfo) || {};
@@ -139,6 +167,11 @@ html,body{margin:0;background:#000;width:100%;height:100%;overflow:hidden}
       rf.config.minFPS = fps;
       rf.config.maxFPS = Math.max(rf.config.maxFPS || fps, fps);
       rf.config.isDebug = false;
+      // Touch devices: never bridge to a host keyboard (it opens the real
+      // phone's keyboard and shifts the page). Let the cloud device draw its
+      // own keyboard inside the stream instead. Desktop keeps host typing.
+      rf.config.keyboard = !touchOnly;
+      rf.config.cloudKeyboard = true;
 
       // Never replace rf.emitter: the SDK itself replaces it with a real Emitter
       // inside _startConnectDevice() and calls .off() on it. A stub {on(){}} makes
